@@ -1,0 +1,5 @@
+{
+  "name": "mps",
+  "private": true,
+  "devDependencies": { "leaflet": "1.9.4" }
+}
