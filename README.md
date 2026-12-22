@@ -4,7 +4,7 @@ Web app chỉ đường xe máy ở Việt Nam, cảnh báo bằng giọng nói:
 báo cáo của người đi đường.
 
 ## Đang có
-- Tìm địa điểm (Nominatim), chỉ đường xe máy (Valhalla), bản đồ CARTO / OpenStreetMap
+- Gợi ý địa điểm khi gõ (Photon, dự phòng Nominatim), chỉ đường xe máy (Valhalla), bản đồ OpenStreetMap
 - Camera và giới hạn tốc độ lấy từ OpenStreetMap (Overpass)
 - Chạy thử giả lập, hoặc dẫn đường bằng GPS thật (cần https)
 - Báo CSGT, kẹt xe, ngập, tai nạn; lưu trên máy, hết hạn sau 2 giờ

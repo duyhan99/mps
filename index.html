@@ -732,8 +732,8 @@ button:disabled{opacity:.45}
 //# sourceMappingURL=leaflet.js.map</script>
 <script>const $ = id => document.getElementById(id);
 const map = L.map('map', { zoomControl: false }).setView([10.7769, 106.7009], 14);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-  maxZoom: 20, attribution: '© OpenStreetMap, © CARTO'
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, attribution: '© OpenStreetMap', referrerPolicy: 'strict-origin-when-cross-origin'
 }).addTo(map);
 
 const routeLayer = L.layerGroup().addTo(map);
@@ -760,11 +760,32 @@ function speak(text) {
 }
 
 // ---------- địa điểm ----------
-async function search(q) {
-  const url = 'https://nominatim.openstreetmap.org/search?format=json&limit=4&countrycodes=vn&accept-language=vi&q=' + encodeURIComponent(q);
+// Photon cho phép gợi ý trong lúc gõ; Nominatim chỉ dùng khi bấm tìm
+async function searchPhoton(q) {
+  const c = map.getCenter();
+  const url = `https://photon.komoot.io/api/?limit=5&lat=${c.lat.toFixed(4)}&lon=${c.lng.toFixed(4)}&bbox=102,8,110,24&q=${encodeURIComponent(q)}`;
   const r = await fetch(url);
-  if (!r.ok) throw new Error('search ' + r.status);
+  if (!r.ok) throw new Error('photon ' + r.status);
+  return (await r.json()).features.map(f => {
+    const t = f.properties;
+    const parts = [t.name, [t.housenumber, t.street].filter(Boolean).join(' '), t.district, t.city || t.state];
+    return { lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0], name: [...new Set(parts.filter(Boolean))].join(', ') };
+  });
+}
+
+async function searchNominatim(q) {
+  const url = 'https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=vn&accept-language=vi&q=' + encodeURIComponent(q);
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('nominatim ' + r.status);
   return (await r.json()).map(x => ({ lat: +x.lat, lng: +x.lon, name: x.display_name }));
+}
+
+async function search(q) {
+  try {
+    const list = await searchPhoton(q);
+    if (list.length) return list;
+  } catch (e) { console.warn(e); }
+  return searchNominatim(q);
 }
 
 let pins = {};
@@ -776,17 +797,35 @@ function setPoint(which, p, label) {
   pins[which] = L.marker([p.lat, p.lng], { icon: icon(which === 'from' ? '🟢' : '🏁') }).addTo(map);
 }
 
-function choose(which, list) {
-  return new Promise(res => {
-    const box = $('results');
-    box.innerHTML = '';
-    for (const p of list) {
-      const b = document.createElement('button');
-      b.textContent = p.name;
-      b.onclick = () => { box.innerHTML = ''; setPoint(which, p, p.name.split(',')[0]); res(); };
-      box.appendChild(b);
-    }
-  });
+function showResults(which, list, done) {
+  const box = $('results');
+  box.innerHTML = '';
+  for (const p of list) {
+    const b = document.createElement('button');
+    b.textContent = p.name;
+    b.onclick = () => { box.innerHTML = ''; setPoint(which, p, p.name.split(',')[0]); done(); };
+    box.appendChild(b);
+  }
+}
+const choose = (which, list) => new Promise(res => showResults(which, list, res));
+
+let typing = null, query = 0;
+function cancelSuggest() { clearTimeout(typing); query++; }
+function suggest(which) {
+  cancelSuggest();
+  $('results').innerHTML = '';
+  const q = $(which).value.trim(), mine = query;
+  if (q.length < 3) return;
+  typing = setTimeout(async () => {
+    try {
+      const list = await searchPhoton(q);
+      if (mine !== query) return;
+      showResults(which, list, () => {
+        if (from && to) go();
+        else status(which === 'from' ? 'Nhập tiếp điểm đến.' : 'Nhập tiếp điểm đi, hoặc bấm 📍.');
+      });
+    } catch (e) { console.warn(e); }
+  }, 400);
 }
 
 async function resolve(which) {
@@ -874,9 +913,15 @@ async function fetchOsm(r) {
   line.push(r.pts[r.pts.length - 1]);
   const around = `(around:40,${line.map(p => p[0].toFixed(5) + ',' + p[1].toFixed(5)).join(',')})`;
   const q = `[out:json][timeout:20];(node["highway"="speed_camera"]${around};way["highway"]["maxspeed"]${around};);out geom;`;
-  const res = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: new URLSearchParams({ data: q }) });
-  if (!res.ok) throw new Error('osm ' + res.status);
-  return (await res.json()).elements;
+  const servers = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+  for (const url of servers) {
+    try {
+      const res = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: q }), signal: AbortSignal.timeout?.(20000) });
+      if (!res.ok) throw new Error('osm ' + res.status);
+      return (await res.json()).elements;
+    } catch (e) { console.warn(url, e); }
+  }
+  throw new Error('osm: không máy chủ nào trả lời');
 }
 
 // Tìm giới hạn tại điểm p khi đang đi theo hướng head; bỏ qua đường cắt ngang
@@ -917,8 +962,12 @@ function applyOsm(r, elements) {
 function drawRoute() {
   routeLayer.clearLayers();
   L.polyline(route.pts, { color: '#1565d8', weight: 7, opacity: .85 }).addTo(routeLayer);
-  for (const ev of route.events) L.marker(pointAt(ev.at), { icon: icon(ev.e) }).addTo(routeLayer);
+  drawHazards();
   map.fitBounds(L.latLngBounds(route.pts), { padding: [40, 40] });
+}
+
+function drawHazards() {
+  for (const ev of route.events) L.marker(pointAt(ev.at), { icon: icon(ev.e) }).addTo(routeLayer);
 }
 
 function pointAt(d) {
@@ -944,7 +993,23 @@ function project(p) {
   return best;
 }
 
+async function loadOsm(current, km) {
+  let note;
+  try {
+    const elements = await fetchOsm(current);
+    if (route !== current) return;
+    applyOsm(current, elements);
+    drawHazards();
+    note = ` OSM: ${current.events.length} camera, ${current.limits.some(l => l.v) ? 'có' : 'không có'} dữ liệu giới hạn tốc độ.`;
+  } catch (e) {
+    console.warn(e);
+    note = ' Chưa lấy được dữ liệu camera, đừng coi là đường không có camera.';
+  }
+  if (route === current && watchId === null) status(km + note);
+}
+
 async function go() {
+  cancelSuggest();
   try {
     if (!from && !$('from').value.trim()) return status('Chưa có điểm đi.');
     if (!await resolve('from') || !await resolve('to')) return status($('to').value.trim() ? $('status').textContent : 'Chưa có điểm đến.');
@@ -958,27 +1023,12 @@ async function go() {
       data = { pts: [[from.lat, from.lng], [to.lat, to.lng]], mans: [{ type: 1, begin_shape_index: 0 }, { type: 4, begin_shape_index: 1 }] };
     }
     route = buildRoute(data.pts, data.mans);
-    const current = route;
-    let note = '';
-    if (!fallback) {
-      status('Đang lấy camera và giới hạn tốc độ từ OpenStreetMap…');
-      try {
-        const elements = await fetchOsm(current);
-        if (route !== current) return;
-        applyOsm(current, elements);
-        const cams = current.events.length;
-        note = ` OSM: ${cams} camera, ${current.limits.some(l => l.v) ? 'có' : 'không có'} dữ liệu giới hạn tốc độ.`;
-      } catch (e) {
-        console.warn(e);
-        note = ' Không lấy được dữ liệu OSM.';
-      }
-    }
-    if (route !== current) return;
     drawRoute();
     $('play').disabled = $('live').disabled = false;
-    status(fallback
-      ? 'Máy chủ chỉ đường không phản hồi: đang vẽ ĐƯỜNG THẲNG để chạy thử.'
-      : `${(route.total / 1000).toFixed(1)} km.${note}`);
+    if (fallback) return status('Máy chủ chỉ đường không phản hồi: đang vẽ ĐƯỜNG THẲNG để chạy thử.');
+    const km = `${(route.total / 1000).toFixed(1)} km.`;
+    status(km + ' Đang lấy dữ liệu camera…');
+    loadOsm(route, km);  // chạy nền, không bắt người dùng đợi
   } catch (e) {
     console.warn(e);
     status('Lỗi mạng khi tìm địa điểm. Có thể chạm thẳng lên bản đồ để chọn.');
@@ -1171,7 +1221,7 @@ $('me').onclick = () => {
 };
 $('go').onclick = go;
 ['from', 'to'].forEach(id => $(id).onkeydown = e => { if (e.key === 'Enter') go(); });
-['from', 'to'].forEach(id => $(id).oninput = () => { if (id === 'from') from = null; else to = null; });
+['from', 'to'].forEach(id => $(id).oninput = () => { if (id === 'from') from = null; else to = null; suggest(id); });
 $('voice').onclick = () => {
   voiceOn = !voiceOn;
   $('voice').classList.toggle('on', voiceOn);
