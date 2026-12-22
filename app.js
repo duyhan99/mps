@@ -32,7 +32,7 @@ function speak(text) {
 async function searchPhoton(q) {
   const c = map.getCenter();
   const url = `https://photon.komoot.io/api/?limit=5&lat=${c.lat.toFixed(4)}&lon=${c.lng.toFixed(4)}&bbox=102,8,110,24&q=${encodeURIComponent(q)}`;
-  const r = await fetch(url);
+  const r = await fetch(url).catch(() => fetch(url));  // thử lại một lần khi bị ngắt kết nối
   if (!r.ok) throw new Error('photon ' + r.status);
   return (await r.json()).features.map(f => {
     const t = f.properties;
@@ -92,7 +92,10 @@ function suggest(which) {
         if (from && to) go();
         else status(which === 'from' ? 'Nhập tiếp điểm đến.' : 'Nhập tiếp điểm đi, hoặc bấm 📍.');
       });
-    } catch (e) { console.warn(e); }
+    } catch (e) {
+      console.warn(e);
+      if (mine === query) status('Gợi ý đang lỗi. Gõ xong rồi bấm "Tìm đường".');
+    }
   }, 400);
 }
 
