@@ -4,6 +4,9 @@ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19, attribution: '© OpenStreetMap', referrerPolicy: 'strict-origin-when-cross-origin'
 }).addTo(map);
 
+// Leaflet chỉ tự đo lại khi đổi cỡ cửa sổ; khung bản đồ còn đổi khi danh sách gợi ý hiện/ẩn
+new ResizeObserver(() => map.invalidateSize()).observe($('map'));
+
 const routeLayer = L.layerGroup().addTo(map);
 const reportLayer = L.layerGroup().addTo(map);
 const icon = e => L.divIcon({ className: '', html: `<div class="ic">${e}</div>`, iconSize: [30, 30], iconAnchor: [15, 15] });

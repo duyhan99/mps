@@ -8,7 +8,8 @@
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%;font-family:system-ui,sans-serif;font-size:15px;color:#17212b}
-body{display:flex;flex-direction:column;height:100dvh}
+body{display:flex;flex-direction:column;height:100dvh;overflow-y:auto}
+#top,#bottom{flex-shrink:0}
 #top{background:#fff;padding:8px;box-shadow:0 2px 8px #0002;z-index:1000}
 .row{display:flex;gap:6px;margin-bottom:6px}
 input[type=text]{flex:1;min-width:0;padding:10px;border:1px solid #cbd5e1;border-radius:10px;font-size:16px}
@@ -16,8 +17,9 @@ button{border:0;border-radius:10px;padding:10px 12px;background:#e8eef5;font:inh
 button.on,button.primary{background:#1565d8;color:#fff}
 button:disabled{opacity:.45}
 #status{font-size:13px;color:#52606d;min-height:18px}
+#results{max-height:28dvh;overflow-y:auto}
 #results button{display:block;width:100%;text-align:left;margin-top:4px;font-size:13px}
-#wrap{flex:1;position:relative;min-height:0}
+#wrap{flex:1;position:relative;min-height:140px}
 #map{position:absolute;inset:0}
 #turn,#alert{position:absolute;left:8px;right:8px;z-index:900;border-radius:12px;padding:10px 14px;font-weight:600;display:none}
 #turn{top:8px;background:#0f5132;color:#fff}
