@@ -440,7 +440,7 @@ $('live').onclick = () => {
     const pr = project(p);
     status(pr.off > 60 ? 'Bạn đang lệch tuyến. Nhấn 📍 rồi "Tìm đường" để tính lại.' : 'Đang dẫn đường bằng GPS.');
     update(p, kmh, pr.d);
-  }, () => { stop(); status('Không lấy được GPS. Cần mở trang qua https và cho phép vị trí.'); },
+  }, err => { if (err.code === 3) return status('Đang chờ tín hiệu GPS…'); stop(); status(geoError(err)); },
   { enableHighAccuracy: true });
   keepAwake();
 };
@@ -480,15 +480,33 @@ map.on('click', e => {
   if (!from) setPoint('from', e.latlng, label);
   else { setPoint('to', e.latlng, label); go(); }
 });
-$('me').onclick = () => {
-  if (!navigator.geolocation) return status('Máy không hỗ trợ GPS.');
-  status('Đang lấy vị trí…');
+// Nói rõ vì sao không lấy được vị trí, để người dùng biết chỉnh ở đâu
+function geoError(err) {
+  if (/FBAN|FBAV|Instagram|Zalo|Line\/|; wv\)/i.test(navigator.userAgent))
+    return 'Trình duyệt trong app (Zalo, Messenger…) thường chặn vị trí. Hãy mở link bằng Chrome hoặc Safari.';
+  if (err.code === 1) return 'Vị trí đang bị chặn. Bật Định vị của điện thoại, rồi cho phép trình duyệt và trang này dùng vị trí, sau đó tải lại.';
+  if (err.code === 3) return 'Bắt GPS quá lâu. Ra chỗ thoáng rồi bấm lại.';
+  return 'Máy chưa xác định được vị trí. Kiểm tra Định vị (GPS) đã bật chưa.';
+}
+
+function locate(precise) {
   navigator.geolocation.getCurrentPosition(pos => {
     const p = { lat: pos.coords.latitude, lng: pos.coords.longitude };
     setPoint('from', p, 'Vị trí của tôi');
     map.setView(p, 16);
-    status('Đã lấy vị trí. Nhập điểm đến.');
-  }, () => status('Không lấy được GPS. Cần mở trang qua https và cho phép vị trí.'), { enableHighAccuracy: true });
+    status(`Đã lấy vị trí (sai số khoảng ${Math.round(pos.coords.accuracy)} m).`);
+    if (to) go();
+  }, err => {
+    console.warn(err.code, err.message);
+    if (precise && err.code !== 1) return locate(false);  // thử định vị bằng wifi / sóng di động
+    status(geoError(err));
+  }, { enableHighAccuracy: precise, timeout: 10000, maximumAge: 30000 });
+}
+
+$('me').onclick = () => {
+  if (!navigator.geolocation) return status('Máy không hỗ trợ GPS.');
+  status('Đang lấy vị trí…');
+  locate(true);
 };
 $('go').onclick = go;
 ['from', 'to'].forEach(id => $(id).onkeydown = e => { if (e.key === 'Enter') go(); });
