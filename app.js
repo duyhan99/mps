@@ -408,6 +408,14 @@ function update(p, kmh, d, off = false) {
   const events = sample ? route.events.concat(sample.events) : route.events;
   const hazards = events.map(ev => ({ key: ev.say + Math.round(ev.at), left: ev.at - d, say: ev.say }));
   const head = headingAt(d);
+  for (const c of loadPins()) {
+    if (c.test && !timer) continue;               // điểm ghim lúc chạy thử không dùng khi đi thật
+    if (Date.now() - c.t < 60000) continue;       // vừa ghim xong, khỏi báo lại
+    const pr = project([c.lat, c.lng]);
+    if (pr.off > 40 || (c.head != null && angleDiff(c.head, headingAt(pr.d)) > 60)) continue;
+    if (route.events.some(e => e.e === '📸' && Math.abs(e.at - pr.d) < 40)) continue;
+    hazards.push({ key: 'c' + c.t, left: pr.d - d, say: 'có camera' + (c.limit ? `, giới hạn ${c.limit}` : '') });
+  }
   for (const r of loadReports()) {
     const pr = project([r.lat, r.lng]);
     if (pr.off > 40) continue;
@@ -426,25 +434,29 @@ function update(p, kmh, d, off = false) {
   } else if (Date.now() > reportUntil) banner(over ? `Quá tốc độ! Giới hạn ${limit}` : '', over);
 }
 
-function askStill(r) {
-  asked.add(r.t);
-  $('askText').textContent = `${REPORTS[r.type][0]} ${REPORTS[r.type][1]} còn không?`;
-  $('ask').style.display = 'flex';
+function askBox(text, yes, no) {
+  $('askText').textContent = text;
   const close = () => { $('ask').style.display = 'none'; clearTimeout(askTimer); };
-  const vote = still => {
-    const list = loadReports(), item = list.find(x => x.t === r.t);
-    if (item) {
-      if (still) { item.gone = 0; item.seen = Date.now(); }
-      else item.gone = (item.gone || 0) + 1;
-      saveReports(list.filter(x => (x.gone || 0) < 2));
-      drawReports();
-    }
-    close();
-  };
-  $('yes').onclick = () => vote(true);
-  $('no').onclick = () => vote(false);
+  for (const [id, choice] of [['yes', yes], ['no', no]]) {
+    $(id).style.display = choice ? '' : 'none';
+    if (choice) { $(id).textContent = choice[0]; $(id).onclick = () => { close(); choice[1](); }; }
+  }
+  $('ask').style.display = 'flex';
   clearTimeout(askTimer);
   askTimer = setTimeout(close, 10000);
+}
+
+function askStill(r) {
+  asked.add(r.t);
+  const vote = still => {
+    const list = loadReports(), item = list.find(x => x.t === r.t);
+    if (!item) return;
+    if (still) { item.gone = 0; item.seen = Date.now(); }
+    else item.gone = (item.gone || 0) + 1;
+    saveReports(list.filter(x => (x.gone || 0) < 2));
+    drawReports();
+  };
+  askBox(`${REPORTS[r.type][0]} ${REPORTS[r.type][1]} còn không?`, ['Còn', () => vote(true)], ['Hết', () => vote(false)]);
 }
 
 function stop() {
@@ -527,6 +539,7 @@ $('live').onclick = () => {
       if (!busy && Date.now() - offSince >= 5000 && Date.now() >= retryAt) reroute(p, Number.isNaN(head) ? null : head);
     }
     update(p, kmh, pr.d, off);
+    if (off) lastHead = Number.isNaN(head) ? null : head;
   }, err => {
     if (err.code !== 1) return status('Mất tín hiệu GPS, đang chờ…');  // hầm, nhà cao tầng: chờ chứ không dừng
     stop(); status(geoError(err));
@@ -563,6 +576,89 @@ document.querySelectorAll('[data-r]').forEach(b => b.onclick = () => {
   banner('Đã ghi nhận: ' + REPORTS[b.dataset.r][1]);
   setTimeout(() => { if (!timer && watchId === null) banner(''); }, 2500);
 });
+
+// ---------- camera tự ghim (lưu trên máy, không hết hạn) ----------
+function loadPins() {
+  try { return JSON.parse(localStorage.getItem('pins') || '[]'); } catch { return []; }
+}
+function savePins(list) {
+  try { localStorage.setItem('pins', JSON.stringify(list)); }
+  catch { status('Trình duyệt không cho lưu điểm ghim.'); return false; }
+  drawPins();
+  return true;
+}
+const editPin = (t, change) => savePins(loadPins().map(c => c.t === t ? { ...c, ...change } : c));
+const removePin = t => savePins(loadPins().filter(c => c.t !== t));
+
+const COMPASS = ['bắc', 'đông bắc', 'đông', 'đông nam', 'nam', 'tây nam', 'tây', 'tây bắc'];
+const headName = h => h == null ? 'cả hai chiều' : 'chiều đi về hướng ' + COMPASS[Math.round(h / 45) % 8];
+
+function pinPopup(c) {
+  const box = document.createElement('div');
+  box.className = 'pin';
+  const add = (tag, text, props) => box.appendChild(Object.assign(document.createElement(tag), { textContent: text }, props));
+  add('b', '📸 Camera' + (c.test ? ' (ghim lúc chạy thử)' : ''));
+  add('div', 'Báo cho ' + headName(c.head));
+  const sel = add('select', '', { onchange: () => editPin(c.t, { limit: +sel.value || null }) });
+  sel.setAttribute('aria-label', 'Giới hạn tốc độ');
+  for (const v of [0, 30, 40, 50, 60, 70]) sel.add(new Option(v ? `Giới hạn ${v}` : 'Chưa rõ giới hạn', v, false, v === (c.limit || 0)));
+  if (c.head != null) {
+    add('button', 'Đổi chiều', { onclick: () => editPin(c.t, { head: (c.head + 180) % 360 }) });
+    add('button', 'Báo cả hai chiều', { onclick: () => editPin(c.t, { head: null }) });
+  }
+  add('button', 'Xoá', { onclick: () => removePin(c.t) });
+  add('small', 'Kéo biểu tượng để chỉnh vị trí.');
+  return box;
+}
+
+const pinLayer = L.layerGroup().addTo(map);
+function drawPins() {
+  const pins = loadPins();
+  pinLayer.clearLayers();
+  for (const c of pins) {
+    const m = L.marker([c.lat, c.lng], { icon: icon('📸'), draggable: true, title: 'Camera đã ghim' }).addTo(pinLayer);
+    m.bindPopup(() => pinPopup(c), { minWidth: 190 });
+    m.on('dragend', () => { const q = m.getLatLng(); editPin(c.t, { lat: q.lat, lng: q.lng }); });
+  }
+  const real = pins.filter(c => !c.test).length;
+  $('export').style.display = real ? '' : 'none';
+  $('export').textContent = `📋 Chép ${real} camera đã ghim`;
+}
+
+function addPin(p, head, test) {
+  const list = loadPins();
+  const same = list.find(c => !!c.test === test && map.distance([c.lat, c.lng], p) < 40
+    && (c.head == null || head == null || angleDiff(c.head, head) <= 60));
+  if (same) return askBox('📸 Chỗ này đã ghim camera rồi', ['OK', () => {}]);
+  const t = Date.now();
+  list.push({ lat: +p[0].toFixed(6), lng: +p[1].toFixed(6), head: head == null ? null : Math.round(head) % 360, limit: null, t, ...(test && { test }) });
+  if (!savePins(list)) return;
+  speak('Đã ghim camera');
+  askBox(`📸 Đã ghim camera, ${headName(head)}`, ['OK', () => {}], ['Hoàn tác', () => removePin(t)]);
+}
+
+$('pin').onclick = () => {
+  if (position && (timer || watchId !== null)) return addPin(position, lastHead, !!timer);
+  if (!navigator.geolocation) return status('Máy không hỗ trợ GPS.');
+  status('Đang lấy vị trí để ghim camera…');
+  navigator.geolocation.getCurrentPosition(pos => {
+    const { latitude, longitude, heading, speed, accuracy } = pos.coords;
+    if (accuracy > 100) return status(`GPS đang sai số ${Math.round(accuracy)} m, chưa ghim. Ra chỗ thoáng rồi bấm lại.`);
+    const p = [latitude, longitude];
+    map.setView(p, Math.max(map.getZoom(), 17));
+    status('Đã ghim. Chạm biểu tượng 📸 để chỉnh.');
+    addPin(p, speed > 2 && Number.isFinite(heading) ? heading : null, false);
+  }, err => status(geoError(err)), { enableHighAccuracy: true, timeout: 15000 });
+};
+
+// Chép ra đúng định dạng data/cameras.json
+$('export').onclick = async () => {
+  const rows = loadPins().filter(c => !c.test).map(({ lat, lng, head, limit, t }) =>
+    JSON.stringify({ lat, lng, head, limit, source: 'tự ghim ' + new Date(t).toISOString().slice(0, 10) }));
+  const text = `[\n  ${rows.join(',\n  ')}\n]\n`;
+  try { await navigator.clipboard.writeText(text); status(`Đã chép ${rows.length} camera.`); }
+  catch { prompt('Chép đoạn này:', text); }
+};
 
 // ---------- điều khiển ----------
 map.on('click', e => {
@@ -608,3 +704,4 @@ $('voice').onclick = () => {
 };
 $('sim').oninput = () => $('simv').textContent = $('sim').value;
 drawReports();
+drawPins();

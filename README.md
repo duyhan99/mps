@@ -8,6 +8,7 @@ báo cáo của người đi đường.
 - Giới hạn tốc độ cho xe máy có sẵn trong `data/limits` (khoảng 15.900 km đường)
 - Camera: `data/cameras.json`, cộng thêm điểm từ OpenStreetMap nếu máy chủ Overpass trả lời
 - Tự tính lại đường khi đi lệch tuyến
+- Ghim camera khi đi ngang: lưu vị trí và hướng đi trên máy, lần sau tự báo
 - Chạy thử giả lập, hoặc dẫn đường bằng GPS thật (cần https)
 - Báo CSGT, kẹt xe, ngập, tai nạn; lưu trên máy, hết hạn sau 2 giờ
 
@@ -22,7 +23,7 @@ báo cáo của người đi đường.
   một chiều / đường đôi, 60 trên đường hai chiều. Xe dưới 50 cc có mức thấp hơn (40).
 
 ## Thêm camera
-Thêm vào `data/cameras.json`, mỗi điểm một dòng:
+Bấm **Ghim camera** trong app, rồi **Chép camera đã ghim** và gộp vào `data/cameras.json`:
 
 ```json
 [{ "lat": 10.77250, "lng": 106.69800, "head": 90, "limit": 50, "source": "tự ghi nhận 2026-12-22" }]

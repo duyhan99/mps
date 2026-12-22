@@ -34,6 +34,10 @@ button:disabled{opacity:.45}
 #limit{width:56px;height:56px;border-radius:50%;background:#fff;border:6px solid #d6262b;display:none;align-items:center;justify-content:center;font-size:20px;font-weight:700}
 #report{position:absolute;right:8px;bottom:24px;z-index:900;display:flex;flex-direction:column;gap:6px}
 #report button{background:#fff;box-shadow:0 1px 6px #0004;font-size:13px}
+#report #pin{background:#1565d8;color:#fff;padding:14px 12px;font-weight:600}
+.pin{display:flex;flex-direction:column;gap:6px;font-size:14px}
+.pin select{padding:8px;font-size:16px}
+#export{font-size:13px;padding:8px 10px;margin-bottom:4px}
 #bottom{background:#fff;padding:8px;box-shadow:0 -2px 8px #0002;z-index:1000}
 #bottom .row{align-items:center;margin:0 0 4px}
 #sim{flex:1;min-width:0}
@@ -56,6 +60,7 @@ button:disabled{opacity:.45}
   <div id="ask"><span id="askText"></span><button id="yes">Còn</button><button id="no">Hết</button></div>
   <div id="hud"><div id="speed"><span id="kmh">0</span><small>km/h</small></div><div id="limit"></div></div>
   <div id="report">
+    <button id="pin">📸 Ghim camera</button>
     <button data-r="police">👮 CSGT</button><button data-r="jam">🚗 Kẹt xe</button>
     <button data-r="flood">🌊 Ngập</button><button data-r="crash">⚠️ Tai nạn</button>
   </div>
@@ -63,6 +68,7 @@ button:disabled{opacity:.45}
 <div id="bottom">
   <div class="row"><button id="play" class="primary" disabled>▶ Chạy thử</button><button id="live" disabled>🛰 GPS thật</button><span>Tốc độ giả lập <b id="simv">40</b></span></div>
   <div class="row"><input type="range" id="sim" min="10" max="80" value="40"></div>
+  <button id="export" style="display:none"></button>
   <div class="note"><label><input type="checkbox" id="sample" checked> Thêm dữ liệu MẪU khi chạy thử (không phải vị trí thật)</label><br>Dữ liệu OpenStreetMap có thể thiếu hoặc sai, hãy theo biển báo ngoài đường.</div>
 </div>
 <script>/*LEAFLET_JS*/</script>
