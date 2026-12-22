@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id);
 const map = L.map('map', { zoomControl: false }).setView([10.7769, 106.7009], 14);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  maxZoom: 19, attribution: '© OpenStreetMap', referrerPolicy: 'strict-origin-when-cross-origin'
+  maxZoom: 19, attribution: '© OpenStreetMap, Overture Maps', referrerPolicy: 'strict-origin-when-cross-origin'
 }).addTo(map);
 
 // Leaflet chỉ tự đo lại khi đổi cỡ cửa sổ; khung bản đồ còn đổi khi danh sách gợi ý hiện/ẩn
@@ -137,9 +137,12 @@ function turnText(m) {
   return street && !(m.type >= 4 && m.type <= 6) ? `${base} vào ${street}` : base;
 }
 
-async function fetchRoute() {
-  const body = { locations: [{ lat: from.lat, lon: from.lng }, { lat: to.lat, lon: to.lng }], costing: 'motor_scooter' };
-  const r = await fetch('https://valhalla1.openstreetmap.de/route?json=' + encodeURIComponent(JSON.stringify(body)));
+async function fetchRoute(head = null) {
+  const start = { lat: from.lat, lon: from.lng };
+  if (head != null) Object.assign(start, { heading: Math.round(head) % 360, heading_tolerance: 60 });
+  const body = { locations: [start, { lat: to.lat, lon: to.lng }], costing: 'motor_scooter' };
+  const r = await fetch('https://valhalla1.openstreetmap.de/route?json=' + encodeURIComponent(JSON.stringify(body)),
+    { signal: AbortSignal.timeout?.(15000) });
   if (!r.ok) throw new Error('route ' + r.status);
   const leg = (await r.json()).trip.legs[0];
   return { pts: decode(leg.shape), mans: leg.maneuvers };
@@ -151,8 +154,8 @@ function bearing(a, b) {
   return (Math.atan2((b[1] - a[1]) * k, b[0] - a[0]) * 180 / Math.PI + 360) % 360;
 }
 const angleDiff = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
-function headingAt(d) {
-  const { dist, pts } = route;
+function headingAt(d, r = route) {
+  const { dist, pts } = r;
   let i = 1;
   while (i < pts.length - 1 && dist[i] <= d) i++;
   return bearing(pts[i - 1], pts[i]);
@@ -180,56 +183,94 @@ function sampleData(total) {
   };
 }
 
-// ---------- camera và giới hạn tốc độ từ OpenStreetMap ----------
-async function fetchOsm(r) {
-  const step = Math.max(150, r.total / 150), line = [];
-  for (let d = 0; d < r.total; d += step) line.push(pointAt(d));
-  line.push(r.pts[r.pts.length - 1]);
-  const around = `(around:40,${line.map(p => p[0].toFixed(5) + ',' + p[1].toFixed(5)).join(',')})`;
-  const q = `[out:json][timeout:20];(node["highway"="speed_camera"]${around};way["highway"]["maxspeed"]${around};);out geom;`;
-  const servers = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
-  for (const url of servers) {
-    try {
-      const res = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: q }), signal: AbortSignal.timeout?.(20000) });
-      if (!res.ok) throw new Error('osm ' + res.status);
-      return (await res.json()).elements;
-    } catch (e) { console.warn(url, e); }
+// ---------- giới hạn tốc độ (file có sẵn trong data/limits) ----------
+const getJson = async url => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(url + ' ' + r.status);
+  return r.json();
+};
+let limitIndex = null;
+const tileCache = new Map();
+
+async function loadTile(id) {
+  if (!tileCache.has(id)) {
+    const job = getJson(`data/limits/${id}.json`);
+    job.catch(() => tileCache.delete(id));   // lỗi mạng thì lần sau tải lại
+    tileCache.set(id, job);
   }
-  throw new Error('osm: không máy chủ nào trả lời');
+  return tileCache.get(id);
 }
 
-// Tìm giới hạn tại điểm p khi đang đi theo hướng head; bỏ qua đường cắt ngang
-function limitAt(p, head, ways) {
-  let best = { off: 20, v: null };
-  for (const w of ways) {
-    for (let i = 1; i < w.geometry.length; i++) {
-      const a = [w.geometry[i - 1].lat, w.geometry[i - 1].lon], b = [w.geometry[i].lat, w.geometry[i].lon];
-      const diff = angleDiff(bearing(a, b), head);
-      if (diff > 30 && diff < 150) continue;
-      const k = Math.cos(p[0] * Math.PI / 180);
-      const dx = (b[1] - a[1]) * k, dy = b[0] - a[0];
-      const f = Math.min(1, Math.max(0, ((p[1] - a[1]) * k * dx + (p[0] - a[0]) * dy) / (dx * dx + dy * dy || 1)));
-      const off = map.distance(p, [a[0] + dy * f, a[1] + (b[1] - a[1]) * f]);
-      if (off >= best.off) continue;
-      const t = w.tags, side = diff <= 30 ? 'forward' : 'backward';
-      const v = parseInt(t['maxspeed:motorcycle'] ?? t['maxspeed:' + side] ?? t.maxspeed, 10);
-      best = { off, v: Number.isFinite(v) ? v : null };
+const GRID = 0.002;  // ô lưới khoảng 200 m để tra nhanh đoạn đường gần nhất
+async function loadLimits(r) {
+  limitIndex ??= await getJson('data/limits/index.json');
+  const have = new Set(limitIndex.tiles), ids = new Set();
+  for (let d = 0; d <= r.total; d += 500) {
+    const p = pointAt(d, r), id = Math.floor(p[0] / limitIndex.cell) + '_' + Math.floor(p[1] / limitIndex.cell);
+    if (have.has(id)) ids.add(id);
+  }
+  const grid = new Map();
+  for (const tile of await Promise.all([...ids].map(loadTile))) {
+    for (const [f, b, g] of tile) {
+      let lat = g[0], lng = g[1];
+      for (let i = 2; i < g.length; i += 2) {
+        const A = [lat / 1e5, lng / 1e5];
+        lat += g[i]; lng += g[i + 1];
+        const seg = { a: A, b: [lat / 1e5, lng / 1e5], fwd: f, back: b };
+        const y0 = Math.floor((Math.min(A[0], seg.b[0]) - 1e-4) / GRID), y1 = Math.floor((Math.max(A[0], seg.b[0]) + 1e-4) / GRID);
+        const x0 = Math.floor((Math.min(A[1], seg.b[1]) - 1e-4) / GRID), x1 = Math.floor((Math.max(A[1], seg.b[1]) + 1e-4) / GRID);
+        for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+          const k = y + '_' + x;
+          if (!grid.has(k)) grid.set(k, []);
+          grid.get(k).push(seg);
+        }
+      }
     }
+  }
+  const limits = [];
+  let known = 0, steps = 0;
+  for (let d = 10; d < r.total; d += 25) {
+    const v = limitAt(pointAt(d, r), headingAt(d, r), grid);
+    steps++; if (v) known++;
+    if (!limits.length || limits[limits.length - 1].v !== v) limits.push({ at: limits.length ? d : 0, v });
+  }
+  r.limits = limits;
+  r.known = steps ? known / steps : 0;
+}
+
+// Tuyến và dữ liệu cùng gốc OSM nên phải gần trùng nhau; xa hơn 6 m là đường khác
+function limitAt(p, head, grid) {
+  let best = { off: 6, v: null };
+  const k = Math.cos(p[0] * Math.PI / 180);
+  for (const { a, b, fwd, back } of grid.get(Math.floor(p[0] / GRID) + '_' + Math.floor(p[1] / GRID)) || []) {
+    const diff = angleDiff(bearing(a, b), head);
+    if (diff > 30 && diff < 150) continue;
+    const dx = (b[1] - a[1]) * k, dy = b[0] - a[0];
+    const f = Math.min(1, Math.max(0, ((p[1] - a[1]) * k * dx + (p[0] - a[0]) * dy) / (dx * dx + dy * dy || 1)));
+    const off = map.distance(p, [a[0] + dy * f, a[1] + (b[1] - a[1]) * f]);
+    if (off < best.off) best = { off, v: (diff <= 30 ? fwd : back) || null };
   }
   return best.v;
 }
 
-function applyOsm(r, elements) {
-  const ways = elements.filter(e => e.type === 'way' && e.geometry);
-  for (let d = 0; d < r.total; d += 50) {
-    const v = limitAt(pointAt(d), headingAt(d), ways);
-    if (!r.limits.length || r.limits[r.limits.length - 1].v !== v) r.limits.push({ at: d, v });
-  }
-  for (const n of elements.filter(e => e.type === 'node')) {
-    const pr = project([n.lat, n.lon]);
+// ---------- camera: file trong repo + OpenStreetMap ----------
+async function fetchOsmCameras(r) {
+  const step = Math.max(150, r.total / 150), line = [];
+  for (let d = 0; d < r.total; d += step) line.push(pointAt(d, r));
+  line.push(r.pts[r.pts.length - 1]);
+  const q = `[out:json][timeout:20];node["highway"="speed_camera"](around:40,${line.map(p => p[0].toFixed(5) + ',' + p[1].toFixed(5)).join(',')});out;`;
+  const res = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: new URLSearchParams({ data: q }), signal: AbortSignal.timeout?.(20000) });
+  if (!res.ok) throw new Error('osm ' + res.status);
+  return (await res.json()).elements.map(n => ({ lat: n.lat, lng: n.lon, limit: parseInt(n.tags?.maxspeed, 10) || null }));
+}
+
+function addCameras(r, cams) {
+  for (const c of cams) {
+    const pr = project([c.lat, c.lng], r);
     if (pr.off > 30) continue;
-    const v = parseInt(n.tags?.maxspeed, 10);
-    r.events.push({ at: pr.d, e: '📸', say: 'có camera tốc độ' + (v ? `, giới hạn ${v}` : '') });
+    if (c.head != null && angleDiff(c.head, headingAt(pr.d, r)) > 60) continue;  // camera của chiều ngược lại
+    if (r.events.some(e => Math.abs(e.at - pr.d) < 40)) continue;                // trùng điểm đã có
+    r.events.push({ at: pr.d, e: '📸', say: 'có camera tốc độ' + (c.limit ? `, giới hạn ${c.limit}` : '') });
   }
 }
 
@@ -237,15 +278,14 @@ function drawRoute() {
   routeLayer.clearLayers();
   L.polyline(route.pts, { color: '#1565d8', weight: 7, opacity: .85 }).addTo(routeLayer);
   drawHazards();
-  map.fitBounds(L.latLngBounds(route.pts), { padding: [40, 40] });
 }
 
 function drawHazards() {
   for (const ev of route.events) L.marker(pointAt(ev.at), { icon: icon(ev.e) }).addTo(routeLayer);
 }
 
-function pointAt(d) {
-  const { pts, dist } = route;
+function pointAt(d, r = route) {
+  const { pts, dist } = r;
   let i = 1;
   while (i < pts.length - 1 && dist[i] < d) i++;
   const f = Math.min(1, Math.max(0, (d - dist[i - 1]) / (dist[i] - dist[i - 1] || 1)));
@@ -253,8 +293,8 @@ function pointAt(d) {
 }
 
 // Vị trí GPS -> số mét đã đi dọc tuyến, và độ lệch khỏi tuyến
-function project(p) {
-  const { pts, dist } = route;
+function project(p, r = route) {
+  const { pts, dist } = r;
   const k = Math.cos(p[0] * Math.PI / 180);
   let best = { off: Infinity, d: 0 };
   for (let i = 1; i < pts.length; i++) {
@@ -267,19 +307,22 @@ function project(p) {
   return best;
 }
 
-async function loadOsm(current, km) {
-  let note;
+// Tải dữ liệu cho tuyến trong lúc đã cho chạy; r là tuyến lúc bắt đầu tải
+async function loadHazards(r, km) {
+  const say = t => { if (route === r && watchId === null && !timer) status(km + t); };
+  let limits, cams;
   try {
-    const elements = await fetchOsm(current);
-    if (route !== current) return;
-    applyOsm(current, elements);
-    drawHazards();
-    note = ` OSM: ${current.events.length} camera, ${current.limits.some(l => l.v) ? 'có' : 'không có'} dữ liệu giới hạn tốc độ.`;
-  } catch (e) {
-    console.warn(e);
-    note = ' Chưa lấy được dữ liệu camera, đừng coi là đường không có camera.';
-  }
-  if (route === current && watchId === null) status(km + note);
+    await loadLimits(r);
+    limits = r.known ? ` Có giới hạn tốc độ cho ${Math.max(1, Math.round(r.known * 100))}% tuyến.` : ' Tuyến này chưa có dữ liệu giới hạn tốc độ.';
+  } catch (e) { console.warn(e); limits = ' Chưa tải được giới hạn tốc độ.'; }
+  say(limits + ' Đang tìm camera…');
+  const [own, osm] = await Promise.allSettled([getJson('data/cameras.json'), fetchOsmCameras(r)]);
+  for (const x of [own, osm]) if (x.status === 'fulfilled') addCameras(r, x.value); else console.warn(x.reason);
+  if (route === r) drawHazards();
+  cams = r.events.length ? ` ${r.events.length} camera đã biết.`
+    : osm.status === 'rejected' || own.status === 'rejected' ? ' Chưa tải được dữ liệu camera.'
+    : ' Chưa biết camera nào trên tuyến, không có nghĩa là không có.';
+  say(limits + cams);
 }
 
 async function go() {
@@ -298,11 +341,12 @@ async function go() {
     }
     route = buildRoute(data.pts, data.mans);
     drawRoute();
+    map.fitBounds(L.latLngBounds(route.pts), { padding: [40, 40] });
     $('play').disabled = $('live').disabled = false;
     if (fallback) return status('Máy chủ chỉ đường không phản hồi: đang vẽ ĐƯỜNG THẲNG để chạy thử.');
     const km = `${(route.total / 1000).toFixed(1)} km.`;
-    status(km + ' Đang lấy dữ liệu camera…');
-    loadOsm(route, km);  // chạy nền, không bắt người dùng đợi
+    status(km + ' Đang lấy giới hạn tốc độ…');
+    loadHazards(route, km);  // chạy nền, không bắt người dùng đợi
   } catch (e) {
     console.warn(e);
     status('Lỗi mạng khi tìm địa điểm. Có thể chạm thẳng lên bản đồ để chọn.');
@@ -328,15 +372,23 @@ function banner(text, bad) {
   a.style.display = text ? 'block' : 'none';
 }
 
-function update(p, kmh, d) {
+function update(p, kmh, d, off = false) {
   position = p;
   carMarker ??= L.marker(p, { icon: icon('🔵'), zIndexOffset: 500 }).addTo(map);
   carMarker.setLatLng(p);
   map.setView(p, Math.max(map.getZoom(), 16), { animate: false });
   $('kmh').textContent = Math.round(kmh);
 
+  if (off) {  // ngoài tuyến thì chỉ dẫn và cảnh báo dọc tuyến đều sai, nên ẩn đi
+    $('turn').style.display = $('limit').style.display = 'none';
+    $('speed').className = '';
+    lastHead = null;
+    if (Date.now() > reportUntil) banner('');
+    return;
+  }
+
   const sample = timer && $('sample').checked ? sampleData(route.total) : null;
-  const limits = sample ? sample.limits : route.limits;
+  const limits = sample && !route.known ? sample.limits : route.limits;
   const limit = [...limits].reverse().find(l => l.at <= d)?.v ?? null;
   $('limit').style.display = limit ? 'flex' : 'none';
   $('limit').textContent = limit ?? '';
@@ -434,16 +486,51 @@ $('live').onclick = () => {
   spoken = new Set();
   $('live').className = 'on';
   speak('Bắt đầu chỉ đường');
-  let prev = null;
+  let prev = null, offSince = null, busy = false, retryAt = 0;
+
+  // Tính lại từ vị trí hiện tại, giữ nguyên chế độ đang dẫn đường
+  async function reroute(p, head) {
+    const mine = watchId;
+    busy = true;
+    status('Bạn đi lệch tuyến, đang tính lại đường…');
+    speak('Đang tính lại đường');
+    try {
+      from = { lat: p[0], lng: p[1] };
+      const data = await fetchRoute(head);
+      if (watchId !== mine) return;
+      route = buildRoute(data.pts, data.mans);
+      spoken = new Set(); offSince = null;
+      setPoint('from', from, 'Vị trí của tôi');
+      drawRoute();
+      status('Đã tính lại đường.');
+      loadHazards(route, '');
+    } catch (e) {
+      console.warn(e);
+      if (watchId === mine) status('Chưa tính lại được đường, sẽ thử lại sau ít giây.');
+    } finally { busy = false; retryAt = Date.now() + 10000; }
+  }
+
   watchId = navigator.geolocation.watchPosition(pos => {
-    const p = [pos.coords.latitude, pos.coords.longitude];
+    const p = [pos.coords.latitude, pos.coords.longitude], acc = pos.coords.accuracy;
     let kmh = (pos.coords.speed ?? NaN) * 3.6;
     if (Number.isNaN(kmh)) kmh = prev ? map.distance(prev.p, p) / ((pos.timestamp - prev.t) / 1000 || 1) * 3.6 : 0;
+    const head = kmh > 8 ? pos.coords.heading ?? (prev && map.distance(prev.p, p) > 5 ? bearing(prev.p, p) : null) : null;
     prev = { p, t: pos.timestamp };
     const pr = project(p);
-    status(pr.off > 60 ? 'Bạn đang lệch tuyến. Nhấn 📍 rồi "Tìm đường" để tính lại.' : 'Đang dẫn đường bằng GPS.');
-    update(p, kmh, pr.d);
-  }, err => { if (err.code === 3) return status('Đang chờ tín hiệu GPS…'); stop(); status(geoError(err)); },
+    if (pr.off < 40 && route.total - pr.d < 30) { stop(); speak('Bạn đã đến nơi'); status('Đã đến nơi 🏁'); return; }
+
+    // Lệch quá 50 m (hoặc quá sai số GPS) liên tục 5 giây mới tính là đi sai đường
+    const off = pr.off > Math.max(50, acc * 1.5);
+    if (!off) { offSince = null; if (!busy) status('Đang dẫn đường bằng GPS.'); }
+    else {
+      offSince ??= Date.now();
+      if (!busy && Date.now() - offSince >= 5000 && Date.now() >= retryAt) reroute(p, Number.isNaN(head) ? null : head);
+    }
+    update(p, kmh, pr.d, off);
+  }, err => {
+    if (err.code !== 1) return status('Mất tín hiệu GPS, đang chờ…');  // hầm, nhà cao tầng: chờ chứ không dừng
+    stop(); status(geoError(err));
+  },
   { enableHighAccuracy: true });
   keepAwake();
 };
